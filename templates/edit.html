@@ -390,10 +390,10 @@
                             <i class="fas fa-upload"></i> 上传图像 *
                         </label>
                         <div class="file-upload">
-                            <input type="file" id="editImage" class="file-upload-input" accept="image/*" required>
+                            <input type="file" id="editImage" class="file-upload-input" accept="image/*" required multiple>
                             <label for="editImage" class="file-upload-label" id="uploadLabel">
                                 <i class="fas fa-cloud-upload-alt file-upload-icon"></i>
-                                <div class="file-upload-text">点击选择图像文件</div>
+                                <div class="file-upload-text">点击选择图像文件，最多3张</div>
                                 <div class="file-upload-hint">支持 JPG、PNG、BMP、TIFF、WEBP、GIF 格式，最大 10MB</div>
                             </label>
                         </div>
@@ -553,11 +553,18 @@
             resultContent.innerHTML = '';
             uploadLabel.innerHTML = `
                 <i class="fas fa-cloud-upload-alt file-upload-icon"></i>
-                <div class="file-upload-text">点击选择图像文件</div>
+                <div class="file-upload-text">点击选择图像文件，最多3张</div>
                 <div class="file-upload-hint">支持 JPG、PNG、BMP、TIFF、WEBP、GIF 格式，最大 10MB</div>
             `;
             // resultSection.classList.remove('show'); // 移除未定义的变量
         }
+
+        document.getElementById('editImage').addEventListener('change', function (e) {
+            if (e.target.files.length > 3) {
+                alert('最多只能上传3张图片');
+                e.target.value = ''; // 清空选择
+            }
+        });
 
         // Toggle expansion settings
         enableExpansion.addEventListener('change', (e) => {
@@ -566,42 +573,120 @@
 
         // Image preview
         editImage.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (file) {
-                // Validate file type
+            const files = e.target.files;
+            
+            if (files.length > 0) {
+                // 限制最多选择3个文件
+                const selectedFiles = Array.from(files).slice(0, 3);
+                
+                // 验证每个文件
                 const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/bmp', 'image/tiff', 'image/webp', 'image/gif'];
-                if (!allowedTypes.includes(file.type)) {
+                const invalidFiles = selectedFiles.filter(file => !allowedTypes.includes(file.type));
+                
+                if (invalidFiles.length > 0) {
                     showAlert('不支持的文件格式。请选择 JPG、PNG、BMP、TIFF、WEBP 或 GIF 格式的图像文件。');
                     e.target.value = '';
+                    clearForm();
                     return;
                 }
                 
-                // Validate file size (10MB limit)
-                if (file.size > 10 * 1024 * 1024) {
+                // 验证文件大小 (10MB 限制)
+                const oversizedFiles = selectedFiles.filter(file => file.size > 10 * 1024 * 1024);
+                
+                if (oversizedFiles.length > 0) {
                     showAlert('文件大小超过限制。请选择小于 10MB 的图像文件。');
                     e.target.value = '';
+                    clearForm();
                     return;
                 }
                 
-                uploadLabel.innerHTML = `
-                    <i class="fas fa-check-circle file-upload-icon" style="color: #28a745;"></i>
-                    <div class="file-upload-text" style="color: #28a745;">已选择: ${file.name}</div>
-                    <div class="file-upload-hint">点击重新选择文件</div>
-                `;
-                
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    imagePreview.innerHTML = `
-                        <img src="${e.target.result}" alt="预览图像" class="preview-image">
-                        <div class="preview-info">
-                            <i class="fas fa-info-circle"></i> 
-                            文件名: ${file.name} | 
-                            大小: ${(file.size / 1024 / 1024).toFixed(2)} MB | 
-                            类型: ${file.type}
-                        </div>
+                // 更新上传标签显示
+                if (selectedFiles.length === 1) {
+                    uploadLabel.innerHTML = `
+                        <i class="fas fa-check-circle file-upload-icon" style="color: #28a745;"></i>
+                        <div class="file-upload-text" style="color: #28a745;">已选择: ${selectedFiles[0].name}</div>
+                        <div class="file-upload-hint">点击重新选择文件</div>
                     `;
-                };
-                reader.readAsDataURL(file);
+                } else {
+                    const fileNames = selectedFiles.map(file => file.name).join(', ');
+                    uploadLabel.innerHTML = `
+                        <i class="fas fa-check-circle file-upload-icon" style="color: #28a745;"></i>
+                        <div class="file-upload-text" style="color: #28a745;">已选择 ${selectedFiles.length} 个文件</div>
+                        <div class="file-upload-hint">点击重新选择文件</div>
+                    `;
+                }
+                
+                // 清空预览区域
+                imagePreview.innerHTML = '';
+                
+                // 创建并排显示的容器 - 确保在一行上
+                const previewContainer = document.createElement('div');
+                previewContainer.className = 'single-line-preview-container';
+                previewContainer.style.display = 'flex';
+                previewContainer.style.flexWrap = 'nowrap'; // 确保不换行
+                previewContainer.style.justifyContent = 'space-between';
+                previewContainer.style.alignItems = 'center';
+                previewContainer.style.gap = '10px';
+                previewContainer.style.overflowX = 'auto'; // 如果内容超出容器宽度，允许水平滚动
+                previewContainer.style.padding = '10px';
+                previewContainer.style.backgroundColor = '#f8f9fa';
+                previewContainer.style.borderRadius = '8px';
+                
+                // 读取并显示每个文件
+                const readers = [];
+                selectedFiles.forEach((file, index) => {
+                    const reader = new FileReader();
+                    readers.push(new Promise((resolve) => {
+                        reader.onload = (e) => {
+                            const filePreview = document.createElement('div');
+                            filePreview.className = 'single-line-file-preview';
+                            filePreview.style.flex = '0 0 auto'; // 不伸缩，保持原始大小
+                            filePreview.style.width = '32%'; // 确保3个图片各占约1/3宽度
+                            filePreview.style.minWidth = '180px'; // 最小宽度保证
+                            
+                            filePreview.innerHTML = `
+                                <div style="position: relative; width: 100%; padding-bottom: 75%; background-color: #f0f0f0; border-radius: 8px; overflow: hidden;">
+                                    <img src="${e.target.result}" alt="预览图像 ${index + 1}" 
+                                        style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain;">
+                                </div>
+                                <div class="preview-info" style="margin-top: 8px; font-size: 12px; color: #666; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                                    <i class="fas fa-info-circle"></i> 
+                                    文件 ${index + 1}: ${file.name.substring(0, 15)}${file.name.length > 15 ? '...' : ''}
+                                </div>
+                                <div class="file-size" style="font-size: 11px; color: #888; text-align: center;">
+                                    大小: ${(file.size / 1024 / 1024).toFixed(2)} MB
+                                </div>
+                            `;
+                            
+                            previewContainer.appendChild(filePreview);
+                            resolve();
+                        };
+                    }));
+                    
+                    reader.readAsDataURL(file);
+                });
+                
+                // 所有文件读取完成后添加到页面
+                Promise.all(readers).then(() => {
+                    imagePreview.appendChild(previewContainer);
+                    
+                    // 添加总体文件信息
+                    const totalInfo = document.createElement('div');
+                    totalInfo.className = 'total-info';
+                    totalInfo.style.marginTop = '10px';
+                    totalInfo.style.textAlign = 'center';
+                    totalInfo.style.fontSize = '14px';
+                    totalInfo.style.color = '#555';
+                    
+                    const totalSize = selectedFiles.reduce((sum, file) => sum + file.size, 0);
+                    totalInfo.innerHTML = `
+                        <i class="fas fa-images"></i>
+                        已选择 ${selectedFiles.length} 个文件，总计 ${(totalSize / 1024 / 1024).toFixed(2)} MB
+                        ${files.length > 3 ? ` (最多显示3个，已自动截取前3个)` : ''}
+                    `;
+                    
+                    imagePreview.appendChild(totalInfo);
+                });
             } else {
                 clearForm();
             }
@@ -648,21 +733,32 @@
                 showAlert('请输入编辑指令');
                 return;
             }
-
+            
             // Show loading state and start timer
             loading.classList.add('show');
             editBtn.disabled = true;
             // resultSection.classList.remove('show'); // 移除未定义的变量
             startTimer();
 
+            const selectedFiles = Array.from(editImage.files).slice(0, 3);
+
             try {
                 console.log('=== 开始图像编辑请求 ===');
-                console.log('图像文件:', imageFile);
+                console.log('选择文件数量:', selectedFiles.length);
+                selectedFiles.forEach((file, index) => {
+                    console.log(`图像文件 ${index + 1}:`, file.name, file.size, 'bytes', file.type);
+                });
                 console.log('编辑指令:', editPrompt);
                 console.log('启用扩图:', enableExpansion.checked);
                 
                 const formData = new FormData();
-                formData.append('image', imageFile);
+                // 添加多个图像文件
+                selectedFiles.forEach((file, index) => {
+                    formData.append(`image${index + 1}`, file);
+                });
+                
+                // 如果选择了少于3个文件，确保后端知道实际数量
+                formData.append('image_count', selectedFiles.length.toString());
                 formData.append('edit_prompt', editPrompt);
                 
                 // Add expansion parameters if enabled
@@ -678,8 +774,12 @@
                 // 打印FormData内容
                 console.log('FormData内容:');
                 for (let [key, value] of formData.entries()) {
-                    if (key === 'image') {
-                        console.log(`  ${key}:`, value.name, value.size, 'bytes');
+                    if (key.startsWith('image')) {
+                        if (value instanceof File) {
+                            console.log(`  ${key}:`, value.name, value.size, 'bytes');
+                        } else {
+                            console.log(`  ${key}:`, value);
+                        }
                     } else {
                         console.log(`  ${key}:`, value);
                     }

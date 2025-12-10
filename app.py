@@ -232,165 +232,209 @@ def edit_image():
     print(f"文件数据: {list(request.files.keys())}")
     print("="*50)
     try:
-        # Check if image file is uploaded
-        if 'image' not in request.files:
+        # Check if image file is uploaded, at least one image
+        # so image1 should be here
+        if 'image1' not in request.files:
             return jsonify({'error': '请上传图像文件'}), 400
         
-        file = request.files['image']
+        # 获取上传的文件数量
+        image_count_str = request.form.get('image_count', '1')
+        try:
+            image_count = int(image_count_str)
+            image_count = min(max(image_count, 1), 3)  # 限制在1-3之间
+        except ValueError:
+            image_count = 1
+        # 收集所有上传的文件
+        image_files = []
+        file_paths = []
+
+        for i in range(1, image_count + 1):
+            file_key = f'image{i}'
+            if file_key in request.files:
+                file = request.files[file_key]
+                if file and file.filename != '' and allowed_file(file.filename):
+                    image_files.append(file)
+                else:
+                    return jsonify({'error': f'第{i}个图像文件无效或格式不支持'}), 400
+            else:
+                return jsonify({'error': f'缺少第{i}个图像文件'}), 400
+
         edit_prompt = request.form.get('edit_prompt', '')
         enable_expansion = request.form.get('enable_expansion') == 'true'
         target_ratio = request.form.get('target_ratio', '1:1')
         max_dimension = int(request.form.get('max_dimension', 1536))
-        
-        if file.filename == '':
-            return jsonify({'error': '请选择图像文件'}), 400
-        
-        if not edit_prompt:
-            return jsonify({'error': '请输入编辑指令'}), 400
-        
-        if file and allowed_file(file.filename):
-            # Save uploaded file
-            filename = secure_filename(file.filename)
-            unique_filename = f"{uuid.uuid4()}_{filename}"
-            file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
-            file.save(file_path)
-            
-            try:
-                # Check image dimensions before processing
+
+        processed_images = []
+        try:
+            # 处理每个图像文件
+            for idx, file in enumerate(image_files, 1):
+                print(f"\n=== 处理第 {idx} 个图像 ===")
+                
+                # 保存上传的文件
+                filename = secure_filename(file.filename)
+                unique_filename = f"{uuid.uuid4()}_{filename}"
+                file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
+                file.save(file_path)
+                file_paths.append(file_path)  # 记录文件路径，以便后续清理
+                
+                # 检查图像尺寸和信息
                 with Image.open(file_path) as img:
                     original_width, original_height = img.size
                     file_size = os.path.getsize(file_path)
-                    print(f"原始图像信息:")
+                    print(f"第{idx}个图像信息:")
+                    print(f"  - 文件名: {filename}")
                     print(f"  - 尺寸: {original_width}x{original_height}")
                     print(f"  - 文件大小: {file_size / (1024*1024):.2f} MB")
                     print(f"  - 格式: {img.format}")
                     print(f"  - 模式: {img.mode}")
                     
-                    # Check API requirements
+                    # 检查API要求
                     if original_width < 384 or original_height < 384:
                         print(f"警告: 图像尺寸过小 ({original_width}x{original_height})，API要求最小384像素")
                     if original_width > 3072 or original_height > 3072:
                         print(f"警告: 图像尺寸过大 ({original_width}x{original_height})，API要求最大3072像素")
                     if file_size > 10 * 1024 * 1024:
                         print(f"警告: 文件大小过大 ({file_size / (1024*1024):.2f} MB)，API要求最大10MB")
-                
-                # Apply image expansion if enabled
-                if enable_expansion:
-                    print(f"启用智能扩图: {target_ratio}, 最大尺寸: {max_dimension}")
-                    file_path = expand_image_to_ratio(file_path, target_ratio, max_dimension)
+
+                    # 应用图像扩图（如果启用）
+                    current_file_path = file_path
+                    if enable_expansion:
+                        print(f"对第{idx}个图像启用智能扩图: {target_ratio}, 最大尺寸: {max_dimension}")
+                        expanded_file_path = expand_image_to_ratio(file_path, target_ratio, max_dimension)
+                        if expanded_file_path != file_path:
+                            file_paths.append(expanded_file_path)  # 记录新文件路径
+                            current_file_path = expanded_file_path
+                            
+                            # 检查扩图后的图像尺寸
+                            with Image.open(expanded_file_path) as expanded_img:
+                                exp_width, exp_height = expanded_img.size
+                                exp_file_size = os.path.getsize(expanded_file_path)
+                                print(f"扩图后图像信息:")
+                                print(f"  - 尺寸: {exp_width}x{exp_height}")
+                                print(f"  - 文件大小: {exp_file_size / (1024*1024):.2f} MB")
                     
-                    # Check expanded image dimensions
-                    with Image.open(file_path) as expanded_img:
-                        exp_width, exp_height = expanded_img.size
-                        exp_file_size = os.path.getsize(file_path)
-                        print(f"扩图后图像信息:")
-                        print(f"  - 尺寸: {exp_width}x{exp_height}")
-                        print(f"  - 文件大小: {exp_file_size / (1024*1024):.2f} MB")
-                
-                # Convert image to base64
-                print("开始转换图像为Base64...")
-                image_base64 = encode_image_to_base64(file_path)
-                print(f"Base64编码完成，长度: {len(image_base64)} 字符")
-                
-                # API request headers
-                headers = {
-                    'Content-Type': 'application/json',
-                    'Authorization': f'Bearer {API_KEYS.get("qwen-api-key", "")}'
-                }
-                
-                # API request payload
-                payload = {
-                    "model": "qwen-image-edit",
-                    "input": {
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "image": image_base64
-                                    },
-                                    {
-                                        "text": edit_prompt
-                                    }
-                                ]
-                            }
-                        ]
-                    },
-                    "parameters": {
-                        "negative_prompt": "",
-                        "watermark": False
-                    }
-                }
-                
-                print(f"=== 发送API请求 ===")
-                print(f"URL: https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation")
-                print(f"编辑指令: {edit_prompt}")
-                print(f"API Key: {API_KEYS.get('qwen-api-key', 'NOT_FOUND')[:20]}...")
-                print(f"Base64图像长度: {len(image_base64)} 字符")
-                print(f"请求参数: enable_expansion={enable_expansion}, target_ratio={target_ratio}, max_dimension={max_dimension}")
-                
-                start_time = time.time()
-                print(f"开始时间: {datetime.now().strftime('%H:%M:%S')}")
-                
+                    # 将图像转换为base64
+                    print(f"开始转换第{idx}个图像为Base64...")
+                    image_base64 = encode_image_to_base64(current_file_path)
+                    print(f"第{idx}个图像Base64编码完成，长度: {len(image_base64)} 字符")
+                    
+                    # 保存处理后的图像信息
+                    processed_images.append({
+                        'index': idx,
+                        'original_filename': filename,
+                        'file_path': current_file_path,
+                        'base64_data': image_base64,
+                        'width': original_width,
+                        'height': original_height
+                    })
+
+        except Exception as e:
+            print(f"处理图像时发生错误: {str(e)}")
+            traceback.print_exc()
+            
+            # 清理已保存的文件
+            for file_path in file_paths:
                 try:
-                    response = requests.post(
-                        'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
-                        headers=headers,
-                        json=payload,
-                        timeout=60
-                    )
-                    
-                    end_time = time.time()
-                    duration = end_time - start_time
-                    print(f"=== API响应 ===")
-                    print(f"响应时间: {duration:.2f}秒")
-                    print(f"状态码: {response.status_code}")
-                    print(f"响应头: {dict(response.headers)}")
-                    
-                    if response.status_code == 200:
-                        print(f"响应内容: {response.text[:1000]}...")
-                    else:
-                        print(f"错误响应: {response.text}")
-                        
-                except requests.exceptions.Timeout:
-                    print("请求超时 (60秒)")
-                    raise Exception("API请求超时")
-                except requests.exceptions.RequestException as e:
-                    print(f"请求异常: {str(e)}")
-                    raise
+                    if os.path.exists(file_path):
+                        os.remove(file_path)
+                except Exception as cleanup_error:
+                    print(f"清理文件时出错 {file_path}: {str(cleanup_error)}")
+            
+            return jsonify({'error': f'处理失败: {str(e)}'}), 500
+            
+        # API request headers
+        headers = {
+            'Content-Type': 'application/json',
+            'Authorization': f'Bearer {API_KEYS.get("qwen-api-key", "")}'
+        }
+        
+        # API request payload
+        payload = {
+            "model": "qwen-image-edit",
+            "input": {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": []
+                    }
+                ]
+            },
+            "parameters": {
+                "negative_prompt": "",
+                "watermark": False,
+                "stream": False,
+                "n": 1,
+            }
+        }
+        
+        for rec in processed_images:
+            payload['input']['messages'][0]['content'].append({
+                'image': rec['base64_data']
+            })
+        payload['input']['messages'][0]['content'].append({
+            'text': edit_prompt
+        })
+
+        print(f"=== 发送API请求 ===")
+        print(f"URL: https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation")
+        print(f"编辑指令: {edit_prompt}")
+        print(f"API Key: {API_KEYS.get('qwen-api-key', 'NOT_FOUND')[:20]}...")
+        print(f"Base64图像长度: {len(image_base64)} 字符")
+        print(f"请求参数: enable_expansion={enable_expansion}, target_ratio={target_ratio}, max_dimension={max_dimension}")
+        
+        start_time = time.time()
+        print(f"开始时间: {datetime.now().strftime('%H:%M:%S')}")
+        
+        try:
+            response = requests.post(
+                'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+                headers=headers,
+                json=payload,
+                timeout=60
+            )
+            
+            end_time = time.time()
+            duration = end_time - start_time
+            print(f"=== API响应 ===")
+            print(f"响应时间: {duration:.2f}秒")
+            print(f"状态码: {response.status_code}")
+            print(f"响应头: {dict(response.headers)}")
+            
+            if response.status_code == 200:
+                print(f"响应内容: {response.text[:1000]}...")
+            else:
+                print(f"错误响应: {response.text}")
                 
-                # Clean up uploaded file
-                os.remove(file_path)
-                
-                if response.status_code != 200:
-                    return jsonify({'error': f'API请求失败: {response.text}'}), 500
-                
-                result = response.json()
-                
-                if result.get('output', {}).get('choices'):
-                    # Extract image URL from response
-                    choice = result['output']['choices'][0]
-                    if 'message' in choice and 'content' in choice['message']:
-                        content = choice['message']['content']
-                        if isinstance(content, list):
-                            for item in content:
-                                if isinstance(item, dict) and 'image' in item:
-                                    return jsonify({
-                                        'success': True,
-                                        'image_url': item['image']
-                                    })
-                
-                return jsonify({'error': '图像编辑失败，未找到结果图像'}), 500
-                
-            except Exception as e:
-                # Clean up uploaded file in case of error
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-                raise e
-        else:
-            return jsonify({'error': '不支持的文件格式'}), 400
+        except requests.exceptions.Timeout:
+            print("请求超时 (60秒)")
+            raise Exception("API请求超时")
+        except requests.exceptions.RequestException as e:
+            print(f"请求异常: {str(e)}")
+            raise
+        
+        if response.status_code != 200:
+            return jsonify({'error': f'API请求失败: {response.text}'}), 500
+        
+        result = response.json()
+        
+        if result.get('output', {}).get('choices'):
+            # Extract image URL from response
+            choice = result['output']['choices'][0]
+            if 'message' in choice and 'content' in choice['message']:
+                content = choice['message']['content']
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and 'image' in item:
+                            return jsonify({
+                                'success': True,
+                                'image_url': item['image']
+                            })
+        
+        return jsonify({'error': '图像编辑失败，未找到结果图像'}), 500
+            
             
     except Exception as e:
+        traceback.print_exc()
         return jsonify({'error': f'服务器错误: {str(e)}'}), 500
 
 @app.route('/uploads/<filename>')
@@ -546,10 +590,9 @@ if __name__ == '__main__':
             else:
                 print(f"   网络: http://{ip}:5004")
     
-    print("\n🌐 正在启动公网隧道...")
-    
+    # print("\n🌐 正在启动公网隧道...")
     # Start tunnel in background
-    start_tunnel_thread()
+    # start_tunnel_thread()
     
     print("\n🚀 启动Flask服务器...")
     print("按 Ctrl+C 停止服务")
